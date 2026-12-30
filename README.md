@@ -1,16 +1,46 @@
-# danus
+# Catatan Danus
 
-A new Flutter project.
+Aplikasi pencatatan penjualan dan pengeluaran danus, dibuat dengan Flutter dan Firebase.
 
-## Getting Started
+## Fitur
+- Masuk dengan nama (login anonim)
+- Catat penjualan dan pengeluaran
+- Ubah dan hapus transaksi
+- Riwayat dengan filter tanggal
+- Tambah dan hapus produk
 
-This project is a starting point for a Flutter application.
+## Persiapan
+- Flutter SDK (cek dengan `flutter doctor`)
+- HP Android (USB debugging aktif), emulator, atau Chrome
+- Koneksi internet
 
-A few resources to get you started if this is your first Flutter project:
+## Cara Menjalankan
+```bash
+git clone https://github.com/maelindasafira/Danus-Vol-6.git
+cd Danus-Vol-6
+flutter pub get
+flutter devices
+flutter run
+```
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+Untuk mencoba di browser: `flutter run -d chrome`
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Setup Firebase (jika memakai project baru)
+1. Buat project di Firebase Console.
+2. Aktifkan **Authentication > Anonymous**.
+3. Buat **Firestore Database** dan pasang Rules.
+4. Jalankan `flutterfire configure`.
+
+## Membuat APK
+```bash
+flutter build apk --release
+```
+Hasilnya ada di `build/app/outputs/flutter-apk/app-release.apk`.
+
+## Skenario Testing
+1. Masuk dengan nama.
+2. Tambah produk.
+3. Catat penjualan, lalu cek totalnya di Beranda.
+4. Catat pengeluaran, lalu cek "Sisa hari ini".
+5. Ubah dan hapus transaksi.
+6. Filter tanggal di Riwayat.
