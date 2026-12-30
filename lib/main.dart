@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'export_helper.dart';
 import 'firebase_options.dart';
 
 const hijau = Color(0xFF1F5C45);
@@ -58,7 +59,6 @@ String tampil(String k) {
   return '${d.day} ${bulan[d.month - 1]} ${d.year}';
 }
 
-/// Satu baris transaksi: penjualan (masuk) atau pengeluaran.
 class Trx {
   final bool masuk;
   final Map<String, dynamic> d;
@@ -68,6 +68,10 @@ class Trx {
   String get judul =>
       masuk ? '${d['produk']} × ${d['jumlah']}' : d['nama_item'];
   int get nilai => (d[masuk ? 'total' : 'nominal'] as num).toInt();
+  int get qty => masuk ? ((d['jumlah'] as num?)?.toInt() ?? 1) : 1;
+  int get hppSatuan => masuk ? ((d['hpp'] as num?)?.toInt() ?? 0) : 0;
+  int get totalHpp => masuk ? hppSatuan * qty : 0;
+  int get profit => masuk ? (nilai - totalHpp) : -nilai;
   String get tanggal => d['tanggal'];
   DateTime get waktu => (d['waktu'] as Timestamp).toDate();
 }
@@ -75,9 +79,11 @@ class Trx {
 int jumlahkan(Iterable<Trx> list, bool masuk) =>
     list.where((t) => t.masuk == masuk).fold(0, (a, t) => a + t.nilai);
 
+int jumlahkanHpp(Iterable<Trx> list) =>
+    list.where((t) => t.masuk).fold(0, (a, t) => a + t.totalHpp);
+
 void simpanData(String koleksi, Map<String, dynamic> isi) {
   final now = DateTime.now();
-  // Tidak di-await agar tetap jalan saat offline.
   fs.collection(koleksi).add({
     ...isi,
     'nama': aku.displayName,
@@ -114,7 +120,9 @@ class Baris extends StatelessWidget {
           leading: Icon(t.masuk ? Icons.south_west : Icons.north_east,
               color: t.masuk ? hijau : merah),
           title: Text(t.judul),
-          subtitle: Text('Diinput ${t.d['nama']}'),
+          subtitle: Text(t.masuk
+              ? 'Diinput ${t.d['nama']} • Profit ${rupiah(t.profit)}'
+              : 'Diinput ${t.d['nama']}'),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
             Text('${t.masuk ? '+' : '-'}${rupiah(t.nilai)}',
                 style: TextStyle(
@@ -125,6 +133,12 @@ class Baris extends StatelessWidget {
                 if (aksi == 'ubah') {
                   showDialog(context: context, builder: (_) => FormUbah(t));
                 } else if (await yakin(context, t.judul)) {
+                  final produkId = t.d['produk_id'] as String?;
+                  if (t.masuk && produkId != null && produkId.isNotEmpty) {
+                    fs.collection('produk').doc(produkId).update({
+                      'stok': FieldValue.increment(t.qty),
+                    }).catchError((_) {});
+                  }
                   t.ref.delete();
                 }
               },
@@ -203,6 +217,67 @@ class _HomePageState extends State<HomePage> {
   final keluar = fs.collection('pengeluaran').snapshots();
   final produk = fs.collection('produk').orderBy('nama_produk').snapshots();
 
+  List<Trx> _filterRentang(List<Trx> semua) {
+    final r = rentang;
+    if (r == null) return semua;
+    return semua
+        .where((t) =>
+            t.tanggal.compareTo(kunci(r.start)) >= 0 &&
+            t.tanggal.compareTo(kunci(r.end)) <= 0)
+        .toList();
+  }
+
+  String _labelPeriode() {
+    final r = rentang;
+    if (r == null) return 'Semua Periode';
+    return '${tampil(kunci(r.start))} - ${tampil(kunci(r.end))}';
+  }
+
+  Future<void> _jalankanEkspor(List<Trx> semua, {required bool isPdf}) async {
+    final data = _filterRentang(semua);
+    final totalPenjualan = jumlahkan(data, true);
+    final totalHpp = jumlahkanHpp(data);
+    final labaKotor = totalPenjualan - totalHpp;
+    final bebanOperasional = jumlahkan(data, false);
+    final profitBersih = labaKotor - bebanOperasional;
+
+    final transaksiList = data
+        .map((t) => {
+              'tanggal': t.tanggal,
+              'tipe': t.masuk ? 'Pemasukan' : 'Pengeluaran',
+              'judul': t.judul,
+              'qty': t.qty,
+              'nominal': t.nilai,
+              'hpp_satuan': t.hppSatuan,
+              'total_hpp': t.totalHpp,
+              'profit': t.profit,
+              'penginput': t.d['nama'] ?? '-',
+            })
+        .toList();
+
+    if (isPdf) {
+      await ExportHelper.exportPdf(
+        transaksiList: transaksiList,
+        periodeLabel: _labelPeriode(),
+        totalPenjualan: totalPenjualan,
+        totalHpp: totalHpp,
+        labaKotor: labaKotor,
+        bebanOperasional: bebanOperasional,
+        profitBersih: profitBersih,
+      );
+    } else {
+      await ExportHelper.exportCsv(
+        transaksiList: transaksiList,
+        periodeLabel: _labelPeriode(),
+        totalPenjualan: totalPenjualan,
+        totalHpp: totalHpp,
+        labaKotor: labaKotor,
+        bebanOperasional: bebanOperasional,
+        profitBersih: profitBersih,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => StreamBuilder(
         stream: jual,
@@ -228,11 +303,28 @@ class _HomePageState extends State<HomePage> {
 
               return Scaffold(
                 appBar: AppBar(
-                    title: Text([
-                  'Halo, ${aku.displayName}',
-                  'Riwayat',
-                  'Produk'
-                ][tab])),
+                  title: Text([
+                    'Halo, ${aku.displayName}',
+                    'Riwayat & Laporan',
+                    'Produk & Stok'
+                  ][tab]),
+                  actions: tab == 1
+                      ? [
+                          IconButton(
+                            tooltip: 'Ekspor CSV (Excel/Sheets)',
+                            icon: const Icon(Icons.table_view),
+                            onPressed: () =>
+                                _jalankanEkspor(semua, isPdf: false),
+                          ),
+                          IconButton(
+                            tooltip: 'Cetak / Unduh PDF',
+                            icon: const Icon(Icons.picture_as_pdf),
+                            onPressed: () =>
+                                _jalankanEkspor(semua, isPdf: true),
+                          ),
+                        ]
+                      : null,
+                ),
                 body: [
                   () => beranda(semua, katalog),
                   () => riwayat(semua),
@@ -266,11 +358,12 @@ class _HomePageState extends State<HomePage> {
 
   Widget angka(String label, int n) => Expanded(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: const TextStyle(color: Colors.white70)),
+          Text(label,
+              style: const TextStyle(color: Colors.white70, fontSize: 12)),
           Text(rupiah(n),
               style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 18,
+                  fontSize: 16,
                   fontWeight: FontWeight.w700)),
         ]),
       );
@@ -279,7 +372,15 @@ class _HomePageState extends State<HomePage> {
       List<QueryDocumentSnapshot<Map<String, dynamic>>> katalog) {
     final hari =
         semua.where((t) => t.tanggal == kunci(DateTime.now())).toList();
-    final masuk = jumlahkan(hari, true), keluarHari = jumlahkan(hari, false);
+    final masukHari = jumlahkan(hari, true);
+    final hppHari = jumlahkanHpp(hari);
+    final keluarHari = jumlahkan(hari, false);
+    final profitBersihHari = (masukHari - hppHari) - keluarHari;
+
+    final totalMasuk = jumlahkan(semua, true);
+    final totalHpp = jumlahkanHpp(semua);
+    final totalKeluar = jumlahkan(semua, false);
+    final totalProfitBersih = (totalMasuk - totalHpp) - totalKeluar;
 
     return ListView(padding: const EdgeInsets.all(16), children: [
       Container(
@@ -287,18 +388,21 @@ class _HomePageState extends State<HomePage> {
         decoration: BoxDecoration(
             color: hijau, borderRadius: BorderRadius.circular(20)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Sisa hari ini', style: TextStyle(color: Colors.white70)),
-          Text(rupiah(masuk - keluarHari),
+          const Text('Profit bersih hari ini',
+              style: TextStyle(color: Colors.white70)),
+          Text(rupiah(profitBersihHari),
               style: const TextStyle(
-                  color: kuning, fontSize: 38, fontWeight: FontWeight.w800)),
-          const Divider(color: Colors.white24, height: 28),
+                  color: kuning, fontSize: 36, fontWeight: FontWeight.w800)),
+          const Divider(color: Colors.white24, height: 24),
           Row(children: [
-            angka('Pemasukan', masuk),
-            angka('Pengeluaran', keluarHari)
+            angka('Omzet hari ini', masukHari),
+            angka('HPP hari ini', hppHari),
+            angka('Beban hari ini', keluarHari),
           ]),
-          const Divider(color: Colors.white24, height: 28),
+          const Divider(color: Colors.white24, height: 24),
           Row(children: [
-            angka('Total semua pemasukan', jumlahkan(semua, true)),
+            angka('Total omzet', totalMasuk),
+            angka('Total profit bersih', totalProfitBersih),
           ]),
         ]),
       ),
@@ -308,7 +412,7 @@ class _HomePageState extends State<HomePage> {
           child: FilledButton.icon(
             onPressed: () {
               if (katalog.isEmpty) {
-                setState(() => tab = 2); // belum ada produk
+                setState(() => tab = 2);
               } else {
                 showDialog(context: context, builder: (_) => FormJual(katalog));
               }
@@ -336,16 +440,19 @@ class _HomePageState extends State<HomePage> {
 
   Widget riwayat(List<Trx> semua) {
     final r = rentang;
-    final data = semua.where((t) =>
-        r == null ||
-        (t.tanggal.compareTo(kunci(r.start)) >= 0 &&
-            t.tanggal.compareTo(kunci(r.end)) <= 0));
+    final data = _filterRentang(semua);
     final perHari = <String, List<Trx>>{};
     for (final t in data) {
       perHari.putIfAbsent(t.tanggal, () => []).add(t);
     }
     final hari = perHari.keys.toList()
       ..sort((x, y) => terbaru ? y.compareTo(x) : x.compareTo(y));
+
+    final totalMasuk = jumlahkan(data, true);
+    final totalHpp = jumlahkanHpp(data);
+    final labaKotor = totalMasuk - totalHpp;
+    final bebanOps = jumlahkan(data, false);
+    final profitBersih = labaKotor - bebanOps;
 
     return ListView(padding: const EdgeInsets.all(16), children: [
       SegmentedButton<bool>(
@@ -376,9 +483,31 @@ class _HomePageState extends State<HomePage> {
               onPressed: () => setState(() => rentang = null),
               icon: const Icon(Icons.close)),
       ]),
-      Text(
-          'Masuk ${rupiah(jumlahkan(data, true))}, keluar ${rupiah(jumlahkan(data, false))}',
-          style: const TextStyle(fontWeight: FontWeight.w700)),
+      Card(
+        color: hijau.withValues(alpha: 0.08),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Ringkasan Laba Rugi (${_labelPeriode()})',
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              Text('Penjualan Bersih: ${rupiah(totalMasuk)}'),
+              Text('Total HPP (Modal Terjual): ${rupiah(totalHpp)}'),
+              Text('Laba Kotor: ${rupiah(labaKotor)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              Text('Beban / Pengeluaran: ${rupiah(bebanOps)}'),
+              const Divider(),
+              Text('Profit Bersih: ${rupiah(profitBersih)}',
+                  style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16,
+                      color: profitBersih >= 0 ? hijau : merah)),
+            ],
+          ),
+        ),
+      ),
       const SizedBox(height: 8),
       if (hari.isEmpty) const Center(child: Text('Tidak ada transaksi.')),
       for (final h in hari)
@@ -387,7 +516,7 @@ class _HomePageState extends State<HomePage> {
             key: PageStorageKey(h),
             title: Text(tampil(h)),
             subtitle: Text(
-                'Sisa ${rupiah(jumlahkan(perHari[h]!, true) - jumlahkan(perHari[h]!, false))}'),
+                'Masuk ${rupiah(jumlahkan(perHari[h]!, true))} • Profit bersih ${rupiah((jumlahkan(perHari[h]!, true) - jumlahkanHpp(perHari[h]!)) - jumlahkan(perHari[h]!, false))}'),
             children: [
               for (final t in terbaru ? perHari[h]! : perHari[h]!.reversed)
                 Baris(t)
@@ -404,19 +533,62 @@ class _HomePageState extends State<HomePage> {
           const Center(
               child: Text('Tambah produk dulu sebelum mencatat penjualan.')),
         for (final p in katalog)
-          Card(
-            child: ListTile(
-              title: Text(p['nama_produk']),
-              subtitle: Text(rupiah((p['harga'] as num).toInt())),
-              trailing: IconButton(
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () async {
-                  if (await yakin(context, p['nama_produk']))
-                    p.reference.delete();
-                },
+          Builder(builder: (context) {
+            final d = p.data();
+            final harga = (d['harga'] as num).toInt();
+            final hpp = (d['hpp'] as num?)?.toInt() ?? 0;
+            final stok = (d['stok'] as num?)?.toInt() ?? 0;
+            final margin = harga - hpp;
+            return Card(
+              child: ListTile(
+                title: Row(
+                  children: [
+                    Expanded(
+                        child: Text(d['nama_produk'],
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w700))),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: stok <= 5
+                            ? merah.withValues(alpha: 0.15)
+                            : hijau.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text('Stok: $stok',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: stok <= 5 ? merah : hijau)),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                    'Jual: ${rupiah(harga)} • HPP: ${rupiah(hpp)} • Profit/pcs: ${rupiah(margin)}'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Update Stok & HPP',
+                      icon: const Icon(Icons.edit_note, color: hijau),
+                      onPressed: () => showDialog(
+                          context: context, builder: (_) => FormStokHpp(p)),
+                    ),
+                    IconButton(
+                      tooltip: 'Hapus Produk',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        if (await yakin(context, d['nama_produk'])) {
+                          p.reference.delete();
+                        }
+                      },
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ),
+            );
+          }),
       ]);
 }
 
@@ -433,7 +605,12 @@ class _FormJualState extends State<FormJual> {
 
   @override
   Widget build(BuildContext context) {
-    final harga = (pilih?['harga'] as num?)?.toInt() ?? 0;
+    final data = pilih?.data();
+    final harga = (data?['harga'] as num?)?.toInt() ?? 0;
+    final hpp = (data?['hpp'] as num?)?.toInt() ?? 0;
+    final stok = (data?['stok'] as num?)?.toInt() ?? 0;
+    final stokCukup = pilih == null || stok >= jumlah;
+
     return AlertDialog(
       title: const Text('Catat penjualan'),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -445,35 +622,53 @@ class _FormJualState extends State<FormJual> {
               DropdownMenuItem(
                   value: p,
                   child: Text(
-                      '${p['nama_produk']} (${rupiah((p['harga'] as num).toInt())})'))
+                      '${p['nama_produk']} (${rupiah((p['harga'] as num).toInt())} | Stok: ${(p.data()['stok'] as num?)?.toInt() ?? 0})'))
           ],
-          onChanged: (p) => setState(() => pilih = p),
+          onChanged: (p) => setState(() {
+            pilih = p;
+            jumlah = 1;
+          }),
         ),
+        const SizedBox(height: 8),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           IconButton(
               onPressed: jumlah > 1 ? () => setState(() => jumlah--) : null,
               icon: const Icon(Icons.remove_circle_outline)),
           Text('$jumlah', style: const TextStyle(fontSize: 24)),
           IconButton(
-              onPressed: () => setState(() => jumlah++),
+              onPressed: (pilih == null || jumlah < stok)
+                  ? () => setState(() => jumlah++)
+                  : null,
               icon: const Icon(Icons.add_circle_outline)),
         ]),
+        if (pilih != null && !stokCukup)
+          const Text('Stok habis / tidak mencukupi!',
+              style: TextStyle(color: merah, fontWeight: FontWeight.w600)),
         Text('Total ${rupiah(harga * jumlah)}',
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        if (pilih != null)
+          Text('Estimasi profit: ${rupiah((harga - hpp) * jumlah)}',
+              style: const TextStyle(color: hijau, fontSize: 13)),
       ]),
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Batal')),
         FilledButton(
-          onPressed: pilih == null
+          onPressed: (pilih == null || !stokCukup || stok <= 0)
               ? null
               : () {
                   simpanData('penjualan', {
+                    'produk_id': pilih!.id,
                     'produk': pilih!['nama_produk'],
                     'harga': harga,
+                    'hpp': hpp,
                     'jumlah': jumlah,
                     'total': harga * jumlah,
+                    'profit': (harga - hpp) * jumlah,
+                  });
+                  pilih!.reference.update({
+                    'stok': FieldValue.increment(-jumlah),
                   });
                   Navigator.pop(context);
                 },
@@ -484,7 +679,105 @@ class _FormJualState extends State<FormJual> {
   }
 }
 
-/// Form nama + angka, untuk produk baru dan pengeluaran.
+class FormStokHpp extends StatefulWidget {
+  final QueryDocumentSnapshot<Map<String, dynamic>> produkDoc;
+  const FormStokHpp(this.produkDoc, {super.key});
+  @override
+  State<FormStokHpp> createState() => _FormStokHppState();
+}
+
+class _FormStokHppState extends State<FormStokHpp> {
+  late final d = widget.produkDoc.data();
+  late final hargaCtrl =
+      TextEditingController(text: '${(d['harga'] as num).toInt()}');
+  late final hppCtrl =
+      TextEditingController(text: '${(d['hpp'] as num?)?.toInt() ?? 0}');
+  final tambahStokCtrl = TextEditingController(text: '0');
+  bool catatPengeluaran = false;
+
+  void simpan() {
+    final hargaBaru = int.tryParse(hargaCtrl.text) ?? 0;
+    final hppBaru = int.tryParse(hppCtrl.text) ?? 0;
+    final tambahStok = int.tryParse(tambahStokCtrl.text) ?? 0;
+    if (hargaBaru <= 0) return;
+
+    widget.produkDoc.reference.update({
+      'harga': hargaBaru,
+      'hpp': hppBaru,
+      if (tambahStok != 0) 'stok': FieldValue.increment(tambahStok),
+    });
+
+    if (catatPengeluaran && tambahStok > 0 && hppBaru > 0) {
+      simpanData('pengeluaran', {
+        'nama_item': 'Restock ${d['nama_produk']} ($tambahStok pcs)',
+        'nominal': tambahStok * hppBaru,
+      });
+    }
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stokSaatIni = (d['stok'] as num?)?.toInt() ?? 0;
+    return AlertDialog(
+      title: Text('Stok & HPP: ${d['nama_produk']}'),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Stok saat ini: $stokSaatIni pcs',
+              style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: tambahStokCtrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(6),
+            ],
+            decoration: const InputDecoration(
+                labelText: 'Tambah stok masuk (pcs)', hintText: '0'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: hppCtrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(9),
+            ],
+            decoration: const InputDecoration(
+                labelText: 'HPP / Modal per pcs', prefixText: 'Rp '),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: hargaCtrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(9),
+            ],
+            decoration: const InputDecoration(
+                labelText: 'Harga jual per pcs', prefixText: 'Rp '),
+          ),
+          const SizedBox(height: 8),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: catatPengeluaran,
+            onChanged: (v) => setState(() => catatPengeluaran = v ?? false),
+            title: const Text('Catat restock ini ke Pengeluaran',
+                style: TextStyle(fontSize: 13)),
+          ),
+        ]),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Batal')),
+        FilledButton(onPressed: simpan, child: const Text('Simpan')),
+      ],
+    );
+  }
+}
+
 class FormDua extends StatefulWidget {
   final bool produk;
   const FormDua({super.key, required this.produk});
@@ -495,13 +788,22 @@ class FormDua extends StatefulWidget {
 class _FormDuaState extends State<FormDua> {
   final nama = TextEditingController();
   final nilai = TextEditingController();
+  final hpp = TextEditingController();
+  final stok = TextEditingController(text: '0');
 
   void simpan() {
     final n = nama.text.trim();
     final v = int.tryParse(nilai.text) ?? 0;
     if (n.isEmpty || v <= 0) return;
     if (widget.produk) {
-      fs.collection('produk').add({'nama_produk': n, 'harga': v});
+      final h = int.tryParse(hpp.text) ?? 0;
+      final s = int.tryParse(stok.text) ?? 0;
+      fs.collection('produk').add({
+        'nama_produk': n,
+        'harga': v,
+        'hpp': h,
+        'stok': s,
+      });
     } else {
       simpanData('pengeluaran', {'nama_item': n, 'nominal': v});
     }
@@ -511,23 +813,46 @@ class _FormDuaState extends State<FormDua> {
   @override
   Widget build(BuildContext context) => AlertDialog(
         title: Text(widget.produk ? 'Tambah produk' : 'Catat pengeluaran'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(
-              controller: nama,
-              decoration: InputDecoration(
-                  labelText: widget.produk ? 'Nama produk' : 'Untuk apa')),
-          const SizedBox(height: 12),
-          TextField(
-              controller: nilai,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(9),
-              ],
-              decoration: InputDecoration(
-                  labelText: widget.produk ? 'Harga' : 'Nominal',
-                  prefixText: 'Rp ')),
-        ]),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+                controller: nama,
+                decoration: InputDecoration(
+                    labelText: widget.produk ? 'Nama produk' : 'Untuk apa')),
+            const SizedBox(height: 12),
+            TextField(
+                controller: nilai,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(9),
+                ],
+                decoration: InputDecoration(
+                    labelText: widget.produk ? 'Harga jual' : 'Nominal',
+                    prefixText: 'Rp ')),
+            if (widget.produk) ...[
+              const SizedBox(height: 12),
+              TextField(
+                  controller: hpp,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(9),
+                  ],
+                  decoration: const InputDecoration(
+                      labelText: 'HPP / Modal satuan', prefixText: 'Rp ')),
+              const SizedBox(height: 12),
+              TextField(
+                  controller: stok,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(6),
+                  ],
+                  decoration: const InputDecoration(labelText: 'Stok awal')),
+            ],
+          ]),
+        ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
@@ -549,6 +874,7 @@ class _FormUbahState extends State<FormUbah> {
       text: widget.t.d[widget.t.masuk ? 'produk' : 'nama_item']);
   late final nilai = TextEditingController(
       text: '${widget.t.d[widget.t.masuk ? 'harga' : 'nominal']}');
+  late final hppCtrl = TextEditingController(text: '${widget.t.hppSatuan}');
   late final jumlah =
       TextEditingController(text: '${widget.t.d['jumlah'] ?? 1}');
   late DateTime tgl = widget.t.waktu;
@@ -556,16 +882,28 @@ class _FormUbahState extends State<FormUbah> {
   void simpan() {
     final n = nama.text.trim();
     final v = int.tryParse(nilai.text) ?? 0;
+    final h = int.tryParse(hppCtrl.text) ?? 0;
     final j = int.tryParse(jumlah.text) ?? 0;
     if (n.isEmpty || v <= 0 || (widget.t.masuk && j <= 0)) return;
 
-    // Tidak di-await agar tetap jalan saat offline.
+    final produkId = widget.t.d['produk_id'] as String?;
+    if (widget.t.masuk && produkId != null && produkId.isNotEmpty) {
+      final selisihQty = widget.t.qty - j;
+      if (selisihQty != 0) {
+        fs.collection('produk').doc(produkId).update({
+          'stok': FieldValue.increment(selisihQty),
+        }).catchError((_) {});
+      }
+    }
+
     widget.t.ref.update({
       if (widget.t.masuk) ...{
         'produk': n,
         'harga': v,
+        'hpp': h,
         'jumlah': j,
         'total': v * j,
+        'profit': (v - h) * j,
       } else ...{
         'nama_item': n,
         'nominal': v,
@@ -600,7 +938,10 @@ class _FormUbahState extends State<FormUbah> {
             const SizedBox(height: 6),
             isian(nama, widget.t.masuk ? 'Produk' : 'Untuk apa', angka: false),
             isian(nilai, widget.t.masuk ? 'Harga satuan' : 'Nominal'),
-            if (widget.t.masuk) isian(jumlah, 'Jumlah'),
+            if (widget.t.masuk) ...[
+              isian(hppCtrl, 'HPP satuan'),
+              isian(jumlah, 'Jumlah'),
+            ],
             TextButton.icon(
               icon: const Icon(Icons.calendar_today),
               label: Text(tampil(kunci(tgl))),
@@ -611,7 +952,6 @@ class _FormUbahState extends State<FormUbah> {
                     firstDate: DateTime(2024),
                     lastDate: DateTime.now());
                 if (p != null) {
-                  // Jam asli dipertahankan agar urutan tidak kacau.
                   setState(() => tgl = DateTime(p.year, p.month, p.day,
                       tgl.hour, tgl.minute, tgl.second));
                 }
