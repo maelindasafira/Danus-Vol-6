@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "180990142088",
+    "project_id": "danusvol6",
+    "storage_bucket": "danusvol6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:180990142088:android:b3c46229ef8ada25eee13d",
+        "android_client_info": {
+          "package_name": "com.example.danus"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBOxIBXA1WKzM5FLdhffjR36hao4ag7CSo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
