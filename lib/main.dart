@@ -1,4 +1,4 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -74,6 +74,10 @@ class Trx {
   int get profit => masuk ? (nilai - totalHpp) : -nilai;
   String get tanggal => d['tanggal'];
   DateTime get waktu => (d['waktu'] as Timestamp).toDate();
+  // Data lama belum punya waktu_input, jadi pakai jam HP.
+  bool get jamServer => d['waktu_input'] != null;
+  DateTime get waktuInput =>
+      ((d['waktu_input'] ?? d['waktu']) as Timestamp).toDate();
 }
 
 int jumlahkan(Iterable<Trx> list, bool masuk) =>
@@ -90,6 +94,7 @@ void simpanData(String koleksi, Map<String, dynamic> isi) {
     'uid': aku.uid,
     'tanggal': kunci(now),
     'waktu': Timestamp.fromDate(now),
+    'waktu_input': FieldValue.serverTimestamp(),
   });
 }
 
@@ -252,6 +257,8 @@ class _HomePageState extends State<HomePage> {
               'total_hpp': t.totalHpp,
               'profit': t.profit,
               'penginput': t.d['nama'] ?? '-',
+              'waktu_input': t.waktuInput,
+              'jam_server': t.jamServer,
             })
         .toList();
 
@@ -266,14 +273,9 @@ class _HomePageState extends State<HomePage> {
         profitBersih: profitBersih,
       );
     } else {
-      await ExportHelper.exportCsv(
+      await ExportHelper.exportExcel(
         transaksiList: transaksiList,
         periodeLabel: _labelPeriode(),
-        totalPenjualan: totalPenjualan,
-        totalHpp: totalHpp,
-        labaKotor: labaKotor,
-        bebanOperasional: bebanOperasional,
-        profitBersih: profitBersih,
       );
     }
   }
@@ -311,7 +313,7 @@ class _HomePageState extends State<HomePage> {
                   actions: tab == 1
                       ? [
                           IconButton(
-                            tooltip: 'Ekspor CSV (Excel/Sheets)',
+                            tooltip: 'Ekspor Excel (per minggu)',
                             icon: const Icon(Icons.table_view),
                             onPressed: () =>
                                 _jalankanEkspor(semua, isPdf: false),
