@@ -1,75 +1,28 @@
-import 'dart:convert';
-import 'dart:typed_data';
-import 'package:csv/csv.dart';
-import 'package:pdf/pdf.dart';
+﻿import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
-
-typedef TransaksiMap = Map<String, dynamic>;
+import 'excel_mingguan.dart';
 
 class ExportHelper {
   static String _rp(int n) =>
-      '${n < 0 ? '-' : ''}Rp${n.abs().toString().replaceAllMapped(RegExp(r'\B?=(d{7})+(?!\d))'), (_) => '.')}';
+      '${n < 0 ? '-' : ''}Rp${n.abs().toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => '.')}';
 
-  static Future<void> exportCsv({
-    required List<TransaksiMap> transaksiList,
+  static String _namaFile(String periodeLabel, String ekstensi) =>
+      'Laporan_Danus_${periodeLabel.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.$ekstensi';
+
+  static Future<void> exportExcel({
+    required List<Map<String, dynamic>> transaksiList,
     required String periodeLabel,
-    required int totalPenjualan,
-    required int totalHpp,
-    required int labaKotor,
-    required int bebanOperasional,
-    required int profitBersih,
   }) async {
-    final csvData = [
-      ['LAPORAN KEUANGAN DANUS ($periodeLabel)'],
-      [],
-      ['RINGKASAN LABA RUGI', 'NOMINAL'],
-      ['Penjualan Bersih', totalPenjualan],
-      ['Total HPP (Modal Terjual)', totalHpp],
-      ['Laba Kotor', labaKotor],
-      ['Pengeluaran / Beban Operasional', bebanOperasional],
-      ['Profit Bersih', profitBersih],
-      [],
-      [
-        'No',
-        'Tanggal',
-        'Tipe',
-        'Item / Produk',
-        'Qty',
-        'Harga / Nominal',
-        'HPP Satuan',
-        'Total HPP',
-        'Profit Transaksi',
-        'Diinput Oleh',
-      ],
-    ];
-
-    for (int i = 0; i < transaksiList.length; i++) {
-      final r = transaksiList[i];
-      csvData.add([
-        i + 1,
-        r['tanggal'],
-        r['tipe'],
-        r['judul'],
-        r['qty'],
-        r['nominal'],
-        r['hpp_satuan'],
-        r['total_hpp'],
-        r['profit'],
-        r['penginput'],
-      ]);
-    }
-
-    final csvString = csv.encode(csvData);
-    final bytes = Uint8List.fromList(utf8.encode(csvString));
-    final safeName =
-        'Laporan_Danus_${periodeLabel.replaceAll(RegExp(r'^a-zA-Z0-9_-]'), '_')}.csv';
-
-    await Printing.sharePdf(bytes: bytes, filename: safeName);
+    // sharePdf hanya meneruskan byte dan nama file, jadi bisa untuk .xlsx.
+    await Printing.sharePdf(
+      bytes: buatExcelMingguan(transaksiList, periodeLabel),
+      filename: _namaFile(periodeLabel, 'xlsx'),
+    );
   }
 
   static Future<void> exportPdf({
-    required List<TransaksiMap> transaksiList,
+    required List<Map<String, dynamic>> transaksiList,
     required String periodeLabel,
     required int totalPenjualan,
     required int totalHpp,
@@ -78,11 +31,14 @@ class ExportHelper {
     required int profitBersih,
   }) async {
     final pdf = pw.Document();
+    final minggu = kelompokkanMingguan(transaksiList);
+    final tebal = pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold);
 
     pdf.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
+        pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(28),
+        maxPages: 500,
         build: (context) => [
           pw.Text('LAPORAN LABA RUGI & TRANSAKSI DANUS',
               style:
@@ -91,82 +47,63 @@ class ExportHelper {
           pw.Text('Periode: $periodeLabel',
               style: const pw.TextStyle(fontSize: 11)),
           pw.SizedBox(height: 16),
-          pw.Container(
-            padding: const pw.EdgeInsets.all(12),
-            decoration: pw.BoxDecoration(
-              border: pw.Border.all(color: PdfColors.grey700),
-              borderRadius: pw.BorderRadius.circular(4),
-            ),
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                _pdfSummaryRow('Penjualan Bersih', _rp(totalPenjualan)),
-                _rowHpp('Harga Pokok Penjualan (HPP)', _rp(totalHpp)),
-                pw.Divider(),
-                _pdfSummaryRow('Laba Kotor', _rp(labaKotor), bold: true),
-                _pdfSummaryRow(
-                    'Beban / Pengeluaran Operasional', _rp(bebanOperasional)),
-                pw.Divider(),
-                _pdfSummaryRow('PROFIT BERSIH', _rp(profitBersih), bold: true),
+          _baris('Penjualan Bersih', totalPenjualan),
+          _baris('Harga Pokok Penjualan (HPP)', totalHpp),
+          _baris('Laba Kotor', labaKotor, bold: true),
+          _baris('Beban / Pengeluaran Operasional', bebanOperasional),
+          pw.Divider(),
+          _baris('PROFIT BERSIH', profitBersih, bold: true),
+          for (final m in minggu) ...[
+            pw.NewPage(),
+            pw.Text('Minggu ${m.nomor} (${m.periode})',
+                style:
+                    pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold)),
+            pw.SizedBox(height: 8),
+            pw.TableHelper.fromTextArray(
+              headerStyle: tebal,
+              cellStyle: const pw.TextStyle(fontSize: 8.5),
+              headerDecoration:
+                  const pw.BoxDecoration(color: PdfColors.grey300),
+              headers: [
+                'No', 'Tanggal', 'Jam Input', 'Tipe', 'Keterangan',
+                'Qty', 'Nominal', 'HPP', 'Profit', 'Oleh'
+              ],
+              data: [
+                for (var i = 0; i < m.isi.length; i++)
+                  [
+                    '${i + 1}',
+                    tanggalPendek(DateTime.parse(m.isi[i]['tanggal'])),
+                    labelJamInput(m.isi[i]),
+                    m.isi[i]['tipe'],
+                    m.isi[i]['judul'],
+                    '${m.isi[i]['qty']}',
+                    _rp(m.isi[i]['nominal'] as int),
+                    _rp(m.isi[i]['total_hpp'] as int),
+                    _rp(m.isi[i]['profit'] as int),
+                    '${m.isi[i]['penginput']}',
+                  ],
               ],
             ),
-          ),
-          pw.SizedBox(height: 18),
-          pw.Text('Rincian Transaksi',
-              style:
-                  pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
-          pw.SizedBox(height: 8),
-          pw.TableHelper.fromTextArray(
-            headerStyle:
-                pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9),
-            cellStyle: const pw.TextStyle(fontSize: 8.5),
-            headerDecoration:
-                const pw.BoxDecoration(color: PdfColors.grey300),
-            headers: [
-              'No',
-              'Tanggal',
-              'Tipe',
-              'Keterangan',
-              'Qty',
-              'Nominal',
-              'HPP',
-              'Profit',
-            ],
-            data: List.generate(transaksiList.length, (i) {
-              final r = transaksiList[i];
-              final isMasuk = r['tipe'] == 'Pemasukan';
-              return [
-                '${i + 1}',
-                r['tanggal'],
-                r['tipe'],
-                r['judul'],
-                '${r['qty']}',
-                _rp(r['nominal'] as int),
-                isMasuk ? _rp(r['total_hpp'] as int) : '-',
-                isMasuk
-                    ? _rp(r['profit'] as int)
-                    : '-${_rp(r['nominal'] as int)}',
-              ];
-            }),
-          ),
+            pw.SizedBox(height: 10),
+            _baris('Penjualan', m.penjualan),
+            _baris('HPP', m.hpp),
+            _baris('Laba Kotor', m.labaKotor),
+            _baris('Pengeluaran', m.pengeluaran),
+            _baris('Profit Bersih Minggu ${m.nomor}', m.profitBersih,
+                bold: true),
+          ],
         ],
       ),
     );
 
-    final safeName =
-        'Laporan_Danus_${periodeLabel.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.pdf';
     await Printing.layoutPdf(
-      name: safeName,
+      name: _namaFile(periodeLabel, 'pdf'),
       onLayout: (format) async => pdf.save(),
     );
   }
 
-  static pw.Widget _rowHpp(String label, String value) =>
-      _pdfSummaryRow(label, value);
-
-  static pw.Widget _pdfSummaryRow(String label, String value,
-      {bool bold = false}) {
-    final style = pw.TextStyle(
+  static pw.Widget _baris(String label, int nilai, {bool bold = false}) {
+    final gaya = pw.TextStyle(
       fontSize: 10.5,
       fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
     );
@@ -175,8 +112,8 @@ class ExportHelper {
       child: pw.Row(
         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
         children: [
-          pw.Text(label, style: style),
-          pw.Text(value, style: style),
+          pw.Text(label, style: gaya),
+          pw.Text(_rp(nilai), style: gaya),
         ],
       ),
     );
