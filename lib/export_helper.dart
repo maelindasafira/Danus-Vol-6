@@ -13,10 +13,11 @@ class ExportHelper {
   static Future<void> exportExcel({
     required List<Map<String, dynamic>> transaksiList,
     required String periodeLabel,
+    required List<Map<String, dynamic>> lapakList,
   }) async {
     // sharePdf hanya meneruskan byte dan nama file, jadi bisa untuk .xlsx.
     await Printing.sharePdf(
-      bytes: buatExcelMingguan(transaksiList, periodeLabel),
+      bytes: buatExcelMingguan(transaksiList, periodeLabel, lapakList),
       filename: _namaFile(periodeLabel, 'xlsx'),
     );
   }
@@ -29,9 +30,10 @@ class ExportHelper {
     required int labaKotor,
     required int bebanOperasional,
     required int profitBersih,
+    required List<Map<String, dynamic>> lapakList,
   }) async {
     final pdf = pw.Document();
-    final minggu = kelompokkanMingguan(transaksiList);
+    final minggu = kelompokkanMingguan(transaksiList, lapakList);
     final tebal = pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold);
 
     pdf.addPage(
@@ -91,6 +93,32 @@ class ExportHelper {
             _baris('Pengeluaran', m.pengeluaran),
             _baris('Profit Bersih Minggu ${m.nomor}', m.profitBersih,
                 bold: true),
+            if (m.lapak.isNotEmpty) ...[
+              pw.SizedBox(height: 14),
+              pw.Text('Rekap Lapak', style: tebal),
+              pw.SizedBox(height: 6),
+              pw.TableHelper.fromTextArray(
+                headerStyle: tebal,
+                cellStyle: const pw.TextStyle(fontSize: 8.5),
+                headerDecoration:
+                    const pw.BoxDecoration(color: PdfColors.grey300),
+                headers: [
+                  'Tanggal', 'PIC', 'Seharusnya', 'Diterima', 'Selisih',
+                  'Status'
+                ],
+                data: [
+                  for (final r in m.lapak)
+                    [
+                      tanggalPendek(DateTime.parse(r['tanggal'] as String)),
+                      '${r['pic']}',
+                      _rp(r['seharusnya'] as int),
+                      _rp(r['diterima'] as int),
+                      _rp(r['selisih'] as int),
+                      '${r['status']}',
+                    ],
+                ],
+              ),
+            ],
           ],
         ],
       ),

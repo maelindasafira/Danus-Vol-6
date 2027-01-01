@@ -22,11 +22,47 @@ String labelJamInput(Map<String, dynamic> r) {
   return r['jam_server'] == true ? teks : '$teks (HP)';
 }
 
+/// Ringkasan satu lapak yang sudah ditutup, dari dokumen Firestore-nya.
+Map<String, dynamic> ringkasLapak(Map<String, dynamic> d) {
+  int n(Object? v) => (v as num?)?.toInt() ?? 0;
+  final seharusnya = (d['barang'] as Map).values.fold<int>(
+      0, (a, b) => a + (n(b['bawa']) - n(b['sisa'])) * n(b['harga']));
+  final susulan = (d['susulan'] as List?) ?? const [];
+  final diterima = n(d['tunai']) +
+      n(d['qris']) +
+      susulan.fold<int>(0, (a, s) => a + n(s['jumlah']));
+  final selisih = diterima - seharusnya;
+  final rugi = n(d['kerugian']);
+  final belum = selisih < 0 ? (selisih + rugi > 0 ? 0 : selisih + rugi) : selisih;
+  var status = 'Cocok';
+  if (belum != 0) {
+    status = 'Belum selesai';
+  } else if (rugi > 0) {
+    status = 'Dicatat rugi';
+  } else if (susulan.isNotEmpty) {
+    status = 'Lunas (susulan)';
+  }
+  if (((d['koreksi'] as List?) ?? const []).isNotEmpty) status += ', dikoreksi';
+  return {
+    'tanggal': d['tanggal'],
+    'pic': d['pic'],
+    'seharusnya': seharusnya,
+    'diterima': diterima,
+    'selisih': selisih,
+    'belum_selesai': belum,
+    'status': status,
+  };
+}
+
 class Minggu {
   final int nomor;
   final DateTime senin;
   final List<Map<String, dynamic>> isi;
-  Minggu(this.nomor, this.senin, this.isi);
+  final List<Map<String, dynamic>> lapak;
+  Minggu(this.nomor, this.senin, this.isi, this.lapak);
+
+  int get selisihBelum =>
+      lapak.fold(0, (a, r) => a + (r['belum_selesai'] as int));
 
   String get periode =>
       '${tanggalPendek(senin)} - ${tanggalPendek(senin.add(const Duration(days: 6)))}';
@@ -43,7 +79,8 @@ class Minggu {
 }
 
 /// Kelompokkan per minggu (Senin-Minggu). Minggu tanpa transaksi dilewati.
-List<Minggu> kelompokkanMingguan(List<Map<String, dynamic>> data) {
+List<Minggu> kelompokkanMingguan(List<Map<String, dynamic>> data,
+    [List<Map<String, dynamic>> lapak = const []]) {
   final urut = [...data]..sort((a, b) {
       final t = (a['tanggal'] as String).compareTo(b['tanggal'] as String);
       if (t != 0) return t;
@@ -51,15 +88,26 @@ List<Minggu> kelompokkanMingguan(List<Map<String, dynamic>> data) {
       final y = b['waktu_input'] as DateTime?;
       return (x == null || y == null) ? 0 : x.compareTo(y);
     });
-  final grup = <DateTime, List<Map<String, dynamic>>>{};
-  for (final r in urut) {
+  DateTime seninDari(Map<String, dynamic> r) {
     final p = DateTime.parse(r['tanggal'] as String);
     final d = DateTime.utc(p.year, p.month, p.day);
-    final senin = d.subtract(Duration(days: d.weekday - 1));
-    grup.putIfAbsent(senin, () => []).add(r);
+    return d.subtract(Duration(days: d.weekday - 1));
   }
+
+  final urutLapak = [...lapak]..sort(
+      (a, b) => (a['tanggal'] as String).compareTo(b['tanggal'] as String));
+  final semuaSenin = {...urut.map(seninDari), ...urutLapak.map(seninDari)}
+      .toList()
+    ..sort();
   var n = 0;
-  return [for (final e in grup.entries) Minggu(++n, e.key, e.value)];
+  return [
+    for (final s in semuaSenin)
+      Minggu(
+          ++n,
+          s,
+          urut.where((r) => seninDari(r) == s).toList(),
+          urutLapak.where((r) => seninDari(r) == s).toList())
+  ];
 }
 
 // Nomor gaya sel, sesuai urutan di _styles.
@@ -182,7 +230,8 @@ _Sheet _sheetMinggu(Minggu m) {
     s.teks(b, 10, '${r['penginput']}', _teks);
   }
 
-  final akhir = 3 + m.isi.length;
+  // Minimal satu baris data supaya rentang rumus tetap sah.
+  final akhir = 3 + (m.isi.isEmpty ? 1 : m.isi.length);
   final a = akhir + 2; // baris pertama subtotal
   String jika(String tipe) =>
       'SUMIF(D4:D$akhir,"$tipe",G4:G$akhir)';
@@ -200,16 +249,42 @@ _Sheet _sheetMinggu(Minggu m) {
     s.gabung.add('E${a + i}:F${a + i}');
     s.rumus(a + i, 6, f, hasil, _rpTotal);
   }
+
+  if (m.lapak.isNotEmpty) {
+    final j = a + total.length + 1;
+    s.teks(j, 1, 'REKAP LAPAK', _judul);
+    void baris(int b, List<String> teks, int gaya) {
+      for (var c = 0; c < 3; c++) {
+        s.teks(b, [1, 2, 3][c], teks[c], gaya);
+      }
+      s.teks(b, 4, '', gaya);
+      s.teks(b, 5, '', gaya);
+      s.gabung.add('D$b:F$b');
+    }
+
+    baris(j + 1, ['Tanggal', 'PIC', 'Status'], _header);
+    s.teks(j + 1, 6, 'Seharusnya', _header);
+    s.teks(j + 1, 7, 'Diterima', _header);
+    s.teks(j + 1, 8, 'Selisih', _header);
+    for (var i = 0; i < m.lapak.length; i++) {
+      final r = m.lapak[i];
+      final b = j + 2 + i;
+      baris(b, ['${r['tanggal']}', '${r['pic']}', '${r['status']}'], _teks);
+      s.angka(b, 6, r['seharusnya'] as int, _rp);
+      s.angka(b, 7, r['diterima'] as int, _rp);
+      s.rumus(b, 8, 'H$b-G$b', r['selisih'] as int, _rp);
+    }
+  }
   return s;
 }
 
 _Sheet _sheetRingkasan(List<Minggu> minggu, String periodeLabel) {
-  final s = _Sheet('Ringkasan', [13, 28, 17, 17, 17, 17, 17]);
+  final s = _Sheet('Ringkasan', [13, 28, 17, 17, 17, 17, 17, 22]);
   s.teks(1, 0, 'LAPORAN KEUANGAN DANUS ($periodeLabel)', _judul);
-  s.gabung.add('A1:G1');
+  s.gabung.add('A1:H1');
   const kepala = [
     'Minggu', 'Periode', 'Penjualan', 'HPP', 'Laba Kotor',
-    'Pengeluaran', 'Profit Bersih'
+    'Pengeluaran', 'Profit Bersih', 'Selisih Belum Selesai'
   ];
   for (var c = 0; c < kepala.length; c++) {
     s.teks(3, c, kepala[c], _header);
@@ -219,13 +294,15 @@ _Sheet _sheetRingkasan(List<Minggu> minggu, String periodeLabel) {
   for (var i = 0; i < minggu.length; i++) {
     final m = minggu[i];
     final b = 4 + i;
-    final a = 5 + m.isi.length; // baris subtotal di sheet minggu
+    // baris subtotal di sheet minggu
+    final a = 5 + (m.isi.isEmpty ? 1 : m.isi.length);
     s.teks(b, 0, 'Minggu ${m.nomor}', _teks);
     s.teks(b, 1, m.periode, _teks);
     final nilai = [m.penjualan, m.hpp, m.labaKotor, m.pengeluaran, m.profitBersih];
     for (var k = 0; k < 5; k++) {
       s.rumus(b, 2 + k, "'Minggu ${m.nomor}'!G${a + k}", nilai[k], _rp);
     }
+    s.angka(b, 7, m.selisihBelum, _rp);
   }
 
   if (minggu.isEmpty) {
@@ -247,12 +324,15 @@ _Sheet _sheetRingkasan(List<Minggu> minggu, String periodeLabel) {
     final h = _kolom(2 + k);
     s.rumus(t, 2 + k, 'SUM(${h}4:$h$akhir)', jumlah[k], _rpTotal);
   }
+  s.rumus(t, 7, 'SUM(H4:H$akhir)',
+      minggu.fold(0, (x, m) => x + m.selisihBelum), _rpTotal);
   return s;
 }
 
 Uint8List buatExcelMingguan(
-    List<Map<String, dynamic>> data, String periodeLabel) {
-  final minggu = kelompokkanMingguan(data);
+    List<Map<String, dynamic>> data, String periodeLabel,
+    [List<Map<String, dynamic>> lapak = const []]) {
+  final minggu = kelompokkanMingguan(data, lapak);
   final sheets = [
     _sheetRingkasan(minggu, periodeLabel),
     for (final m in minggu) _sheetMinggu(m),

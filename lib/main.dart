@@ -3,8 +3,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'excel_mingguan.dart';
 import 'export_helper.dart';
 import 'firebase_options.dart';
+import 'store.dart';
 
 const hijau = Color(0xFF1F5C45);
 const kuning = Color(0xFFF2B705);
@@ -133,6 +135,9 @@ class Baris extends StatelessWidget {
                 style: TextStyle(
                     fontWeight: FontWeight.w700,
                     color: t.masuk ? hijau : merah)),
+            // Transaksi lapak yang sudah ditutup hanya lewat Koreksi hitungan.
+            if (t.d['lapak_id'] == null ||
+                (t.masuk && t.d['lapak_id'] == lapakAktif))
             PopupMenuButton<String>(
               onSelected: (aksi) async {
                 if (aksi == 'ubah') {
@@ -238,6 +243,21 @@ class _HomePageState extends State<HomePage> {
     return '${tampil(kunci(r.start))} - ${tampil(kunci(r.end))}';
   }
 
+  @override
+  void initState() {
+    super.initState();
+    fs
+        .collection('lapak')
+        .where('status', isEqualTo: 'buka')
+        .snapshots()
+        .listen((s) {
+      if (mounted) {
+        setState(
+            () => lapakAktif = s.docs.isEmpty ? null : s.docs.first.id);
+      }
+    }, onError: (_) {});
+  }
+
   Future<void> _jalankanEkspor(List<Trx> semua, {required bool isPdf}) async {
     final data = _filterRentang(semua);
     final totalPenjualan = jumlahkan(data, true);
@@ -250,7 +270,9 @@ class _HomePageState extends State<HomePage> {
         .map((t) => {
               'tanggal': t.tanggal,
               'tipe': t.masuk ? 'Pemasukan' : 'Pengeluaran',
-              'judul': t.judul,
+              'judul': t.d['metode'] == null
+                  ? t.judul
+                  : '${t.judul} (${t.d['metode']})',
               'qty': t.qty,
               'nominal': t.nilai,
               'hpp_satuan': t.hppSatuan,
@@ -262,6 +284,17 @@ class _HomePageState extends State<HomePage> {
             })
         .toList();
 
+    final dokumen =
+        await fs.collection('lapak').where('status', isEqualTo: 'tutup').get();
+    final r = rentang;
+    final lapakList = [
+      for (final l in dokumen.docs)
+        if (r == null ||
+            ((l.data()['tanggal'] as String).compareTo(kunci(r.start)) >= 0 &&
+                (l.data()['tanggal'] as String).compareTo(kunci(r.end)) <= 0))
+          ringkasLapak(l.data()),
+    ];
+
     if (isPdf) {
       await ExportHelper.exportPdf(
         transaksiList: transaksiList,
@@ -271,11 +304,13 @@ class _HomePageState extends State<HomePage> {
         labaKotor: labaKotor,
         bebanOperasional: bebanOperasional,
         profitBersih: profitBersih,
+        lapakList: lapakList,
       );
     } else {
       await ExportHelper.exportExcel(
         transaksiList: transaksiList,
         periodeLabel: _labelPeriode(),
+        lapakList: lapakList,
       );
     }
   }
@@ -413,7 +448,10 @@ class _HomePageState extends State<HomePage> {
         Expanded(
           child: FilledButton.icon(
             onPressed: () {
-              if (katalog.isEmpty) {
+              if (lapakAktif != null) {
+                Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => const LapakPage()));
+              } else if (katalog.isEmpty) {
                 setState(() => tab = 2);
               } else {
                 showDialog(context: context, builder: (_) => FormJual(katalog));
@@ -433,6 +471,13 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ]),
+      const SizedBox(height: 10),
+      FilledButton.tonalIcon(
+        onPressed: () => Navigator.push(
+            context, MaterialPageRoute(builder: (_) => const LapakPage())),
+        icon: const Icon(Icons.storefront),
+        label: Text(lapakAktif == null ? 'Buka lapak' : 'Lapak sedang buka'),
+      ),
       const SizedBox(height: 16),
       if (hari.isEmpty)
         const Center(child: Text('Belum ada transaksi hari ini.')),
